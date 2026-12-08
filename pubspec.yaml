@@ -1,20 +1,19 @@
-name: vault_app
-description: Private photo and video vault
-publish_to: 'none'
+name: hub
+description: Private vault with reaction icons and stats.
+publish_to: none
 version: 1.0.0+1
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
+  sdk: ">=3.4.0 <4.0.0"
 
 dependencies:
   flutter:
     sdk: flutter
+  image_picker: ^1.1.2
   path_provider: ^2.1.4
   shared_preferences: ^2.3.2
-  crypto: ^3.0.5
-  video_player: ^2.9.2
-  photo_manager: ^3.6.0
-  wechat_assets_picker: ^9.5.0
+  video_player: ^2.9.1
 
 flutter:
   uses-material-design: true
+  
