@@ -1,9 +1,9 @@
 name: Build APK
 
 on:
-  push:
-    branches: [main, master]
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
   build:
@@ -13,32 +13,25 @@ jobs:
 
       - uses: actions/setup-java@v4
         with:
-          distribution: temurin
+          distribution: 'zulu'
           java-version: '17'
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
-          cache: true
+          channel: 'stable'
 
-      # ينشئ مجلد android وباقي ملفات المشروع تلقائياً
-      - name: Create Flutter project
-        run: flutter create --platforms=android --project-name vault_app --org com.myvault build_app
+      - name: Generate Android files
+        run: flutter create . --platforms=android
 
-      # ينسخ ملفاتك فوق المشروع
-      - name: Copy your files
-        run: |
-          cp pubspec.yaml build_app/pubspec.yaml
-          cp main.dart build_app/lib/main.dart
-          cp AndroidManifest.xml build_app/android/app/src/main/AndroidManifest.xml
+      - name: Get dependencies
+        run: flutter pub get
 
-      - name: Build release APK
-        working-directory: build_app
-        run: |
-          flutter pub get
-          flutter build apk --release
+      - name: Build APK
+        run: flutter build apk --release
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          name: vault-apk
-          path: build_app/build/app/outputs/flutter-apk/app-release.apk
+          name: app-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          
