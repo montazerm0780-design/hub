@@ -26,6 +26,61 @@ Future<bool> ask(BuildContext c, String msg) async =>
     ) ??
     false;
 
+File thumbOf(String id) => File('${vault.path}/.thumbs/$id.jpg');
+
+String fmt(int t) {
+  final d = DateTime.fromMillisecondsSinceEpoch(t);
+  const wd = ['الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد'];
+  String p(int n) => n.toString().padLeft(2, '0');
+  return '${wd[d.weekday - 1]}  ${d.year}-${p(d.month)}-${p(d.day)}  ${p(d.hour)}:${p(d.minute)}';
+}
+
+Future<String?> prompt(BuildContext c, String title,
+    {String initial = '', int lines = 1, String ok = 'حفظ'}) {
+  final t = TextEditingController(text: initial);
+  return showDialog<String>(
+    context: c,
+    builder: (d) => AlertDialog(
+      title: Text(title),
+      content: TextField(controller: t, autofocus: true, minLines: 1, maxLines: lines),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
+        TextButton(onPressed: () => Navigator.pop(d, t.text.trim()), child: Text(ok)),
+      ],
+    ),
+  );
+}
+
+// null = cancelled, '' = no folder, otherwise the folder name
+Future<String?> pickFolder(BuildContext c) async {
+  final r = await showDialog<String>(
+    context: c,
+    builder: (d) => SimpleDialog(title: const Text('نقل إلى'), children: [
+      SimpleDialogOption(
+          onPressed: () => Navigator.pop(d, ''), child: const Text('بدون مجلد (الرئيسية)')),
+      for (final f in S.folders)
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(d, f),
+          child: Row(children: [
+            const Icon(Icons.folder, size: 20, color: Colors.amber),
+            const SizedBox(width: 8),
+            Expanded(child: Text(f)),
+          ]),
+        ),
+      SimpleDialogOption(
+          onPressed: () => Navigator.pop(d, '\u0000'), child: const Text('+ مجلد جديد')),
+    ]),
+  );
+  if (r == '\u0000') {
+    if (!c.mounted) return null;
+    final n = await prompt(c, 'اسم المجلد الجديد', ok: 'إنشاء');
+    if (n == null || n.isEmpty) return null;
+    S.addFolder(n);
+    return n;
+  }
+  return r;
+}
+
 class Store extends ChangeNotifier {
   List<String> labels = prefs.getStringList('labels') ?? ['عدد المشاهدة'];
   List<Map<String, dynamic>> events = (jsonDecode(prefs.getString('ev2') ?? '[]') as List)
@@ -33,6 +88,11 @@ class Store extends ChangeNotifier {
       .toList();
   Map<String, String> names =
       Map<String, String>.from(jsonDecode(prefs.getString('names') ?? '{}') as Map);
+  List<String> folders = prefs.getStringList('folders') ?? [];
+  Map<String, String> folderOf =
+      Map<String, String>.from(jsonDecode(prefs.getString('folderOf') ?? '{}') as Map);
+  Map<String, String> notes =
+      Map<String, String>.from(jsonDecode(prefs.getString('notes') ?? '{}') as Map);
   List<File> files = [];
   bool locked = true;
   bool skipLock = false; // true while system dialogs are open
@@ -59,9 +119,83 @@ class Store extends ChangeNotifier {
     notifyListeners();
   }
 
-  void remove(File f) {
-    f.deleteSync();
+  void _saveMeta() {
+    prefs.setStringList('folders', folders);
+    prefs.setString('folderOf', jsonEncode(folderOf));
+    prefs.setString('notes', jsonEncode(notes));
+    prefs.setString('names', jsonEncode(names));
+  }
+
+  void removeMany(Iterable<File> fs) {
+    for (final f in fs) {
+      final id = nameOf(f);
+      try {
+        f.deleteSync();
+      } catch (_) {}
+      final t = thumbOf(id);
+      if (t.existsSync()) t.deleteSync();
+      folderOf.remove(id);
+      notes.remove(id);
+      names.remove(id);
+    }
+    _saveMeta();
     load();
+  }
+
+  void remove(File f) => removeMany([f]);
+
+  void addFolder(String n) {
+    if (n.isNotEmpty && !folders.contains(n)) {
+      folders.add(n);
+      _saveMeta();
+      notifyListeners();
+    }
+  }
+
+  void renameFolder(String o, String n) {
+    final i = folders.indexOf(o);
+    if (n.isEmpty || n == o || i < 0 || folders.contains(n)) return;
+    folders[i] = n;
+    folderOf.updateAll((k, v) => v == o ? n : v);
+    _saveMeta();
+    notifyListeners();
+  }
+
+  void deleteFolder(String n) {
+    folders.remove(n);
+    folderOf.removeWhere((k, v) => v == n);
+    _saveMeta();
+    notifyListeners();
+  }
+
+  void move(Iterable<String> ids, String? folder) {
+    for (final id in ids) {
+      if (folder == null) {
+        folderOf.remove(id);
+      } else {
+        folderOf[id] = folder;
+      }
+    }
+    _saveMeta();
+    notifyListeners();
+  }
+
+  void setNote(String id, String n) {
+    if (n.isEmpty) {
+      notes.remove(id);
+    } else {
+      notes[id] = n;
+    }
+    _saveMeta();
+    notifyListeners();
+  }
+
+  void addMeta(List<String> ids, String? folder, String note) {
+    for (final id in ids) {
+      if (folder != null) folderOf[id] = folder;
+      if (note.isNotEmpty) notes[id] = note;
+    }
+    _saveMeta();
   }
 
   String disp(String id) => names[id] ?? id.replaceFirst(RegExp(r'^\d+_'), '');
@@ -109,6 +243,7 @@ Future<void> main() async {
   prefs = await SharedPreferences.getInstance();
   vault = Directory('${(await getApplicationDocumentsDirectory()).path}/vault')
     ..createSync(recursive: true);
+  Directory('${vault.path}/.thumbs').createSync(recursive: true);
   S.load();
   runApp(const App());
 }
@@ -285,53 +420,237 @@ class _LockState extends State<LockScreen> {
   }
 }
 
-class Home extends StatelessWidget {
-  const Home({super.key});
-
+class Home extends StatefulWidget {
+  final String? folder;
+  const Home({super.key, this.folder});
   @override
-  Widget build(BuildContext context) {
-    void go(Widget p) => Navigator.push(context, MaterialPageRoute(builder: (_) => p));
-    return Scaffold(
-      appBar: AppBar(
-          title: const Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.menu_book),
-            SizedBox(width: 8),
-            Text('مخزن الكتب'),
-          ]),
-          actions: [
-        IconButton(icon: const Icon(Icons.bar_chart), onPressed: () => go(const StatsPage())),
-        IconButton(icon: const Icon(Icons.settings), onPressed: () => go(const SettingsPage())),
+  State<Home> createState() => _HomeState();
+}
+
+class _HomeState extends State<Home> {
+  bool searching = false;
+  String q = '';
+  final Set<String> sel = {};
+
+  void go(Widget p) => Navigator.push(context, MaterialPageRoute(builder: (_) => p));
+
+  List<String> get _folders {
+    if (widget.folder != null) return [];
+    final qq = q.trim().toLowerCase();
+    return S.folders.where((f) => qq.isEmpty || f.toLowerCase().contains(qq)).toList();
+  }
+
+  List<File> get _files {
+    final qq = q.trim().toLowerCase();
+    return S.files.where((f) {
+      final id = nameOf(f);
+      if (qq.isNotEmpty) {
+        return S.disp(id).toLowerCase().contains(qq) ||
+            (S.notes[id] ?? '').toLowerCase().contains(qq) ||
+            (S.folderOf[id] ?? '').toLowerCase().contains(qq);
+      }
+      return S.folderOf[id] == widget.folder;
+    }).toList();
+  }
+
+  Future<void> _newFolder() async {
+    final n = await prompt(context, 'اسم المجلد الجديد', ok: 'إنشاء');
+    if (n != null && n.isNotEmpty) S.addFolder(n);
+  }
+
+  Future<void> _folderMenu(String f) async {
+    final a = await showDialog<String>(
+      context: context,
+      builder: (d) => SimpleDialog(title: Text(f), children: [
+        SimpleDialogOption(onPressed: () => Navigator.pop(d, 'r'), child: const Text('تعديل الاسم')),
+        SimpleDialogOption(
+            onPressed: () => Navigator.pop(d, 'd'),
+            child: const Text('حذف المجلد (الملفات ترجع للرئيسية)')),
       ]),
-      floatingActionButton: FloatingActionButton(
-          onPressed: () => go(const Picker()), child: const Icon(Icons.add)),
-      body: ListenableBuilder(
-        listenable: S,
-        builder: (_, __) => S.files.isEmpty
-            ? const Center(child: Text('اضغط + لإضافة صور وفديوات من المعرض'))
-            : GridView.builder(
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3, mainAxisSpacing: 2, crossAxisSpacing: 2),
-                itemCount: S.files.length,
-                itemBuilder: (_, i) {
-                  final f = S.files[i];
-                  return GestureDetector(
-                    onTap: () => go(Viewer(f)),
-                    child: isVid(f.path)
-                        ? Container(
-                            color: Colors.white12,
-                            child: const Icon(Icons.play_circle, size: 40))
-                        : Image.file(f, fit: BoxFit.cover, cacheWidth: 300),
-                  );
-                },
-              ),
+    );
+    if (!mounted) return;
+    if (a == 'r') {
+      final n = await prompt(context, 'اسم المجلد', initial: f);
+      if (n != null) S.renameFolder(f, n);
+    } else if (a == 'd') {
+      if (await ask(context, 'حذف المجلد "$f"؟ الملفات ما تنحذف.')) S.deleteFolder(f);
+    }
+  }
+
+  Future<void> _move() async {
+    final r = await pickFolder(context);
+    if (r == null) return;
+    S.move(sel.toList(), r.isEmpty ? null : r);
+    if (mounted) setState(() => sel.clear());
+  }
+
+  Future<void> _deleteSel() async {
+    if (!await ask(context, 'حذف ${sel.length} ملف نهائياً؟')) return;
+    S.removeMany(S.files.where((f) => sel.contains(nameOf(f))).toList());
+    if (mounted) setState(() => sel.clear());
+  }
+
+  PreferredSizeWidget _bar() {
+    if (sel.isNotEmpty) {
+      return AppBar(
+        leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => sel.clear())),
+        title: Text('${sel.length} محدد'),
+        actions: [
+          IconButton(icon: const Icon(Icons.drive_file_move), onPressed: _move),
+          IconButton(icon: const Icon(Icons.delete), onPressed: _deleteSel),
+        ],
+      );
+    }
+    if (searching) {
+      return AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => setState(() {
+            searching = false;
+            q = '';
+          }),
+        ),
+        title: TextField(
+          autofocus: true,
+          decoration: const InputDecoration(
+              hintText: 'ابحث بالاسم أو الملاحظة أو المجلد', border: InputBorder.none),
+          onChanged: (v) => setState(() => q = v),
+        ),
+      );
+    }
+    return AppBar(
+      title: widget.folder == null
+          ? const Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(Icons.menu_book),
+              SizedBox(width: 8),
+              Text('مخزن الكتب'),
+            ])
+          : Text(widget.folder!, overflow: TextOverflow.ellipsis),
+      actions: [
+        IconButton(icon: const Icon(Icons.search), onPressed: () => setState(() => searching = true)),
+        if (widget.folder == null)
+          IconButton(icon: const Icon(Icons.create_new_folder), onPressed: _newFolder),
+        PopupMenuButton<String>(
+          onSelected: (s) => go(s == 's' ? const StatsPage() : const SettingsPage()),
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 's', child: Text('الإحصائيات')),
+            PopupMenuItem(value: 'c', child: Text('الإعدادات')),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _folderTile(String f) {
+    final n = S.folderOf.values.where((v) => v == f).length;
+    return GestureDetector(
+      onTap: () => go(Home(folder: f)),
+      onLongPress: () => _folderMenu(f),
+      child: Container(
+        color: Colors.white10,
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          const Icon(Icons.folder, size: 48, color: Colors.amber),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(f, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+          Text('$n', style: const TextStyle(fontSize: 12)),
+        ]),
       ),
     );
   }
+
+  Widget _fileTile(File f) {
+    final id = nameOf(f);
+    final on = sel.contains(id);
+    final vid = isVid(f.path);
+    final tf = thumbOf(id);
+    Widget img;
+    if (!vid) {
+      img = Image.file(f, fit: BoxFit.cover, cacheWidth: 300);
+    } else if (tf.existsSync()) {
+      img = Image.file(tf, fit: BoxFit.cover, cacheWidth: 300);
+    } else {
+      img = Container(color: Colors.white12);
+    }
+    void toggle() => setState(() {
+          if (on) {
+            sel.remove(id);
+          } else {
+            sel.add(id);
+          }
+        });
+    return GestureDetector(
+      onTap: () {
+        if (sel.isNotEmpty) {
+          toggle();
+        } else {
+          go(Viewer(f));
+        }
+      },
+      onLongPress: toggle,
+      child: Stack(fit: StackFit.expand, children: [
+        img,
+        if (vid)
+          const Center(child: Icon(Icons.play_circle_fill, size: 36, color: Colors.white70)),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: Container(
+            color: Colors.black54,
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+            child: Text(S.disp(id),
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10)),
+          ),
+        ),
+        if (on) Container(color: Colors.blue.withAlpha(120), child: const Icon(Icons.check_circle, size: 30)),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+        canPop: sel.isEmpty && !searching,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          setState(() {
+            sel.clear();
+            searching = false;
+            q = '';
+          });
+        },
+        child: Scaffold(
+          appBar: _bar(),
+          floatingActionButton: sel.isEmpty
+              ? FloatingActionButton(
+                  onPressed: () => go(Picker(folder: widget.folder)), child: const Icon(Icons.add))
+              : null,
+          body: ListenableBuilder(
+            listenable: S,
+            builder: (_, __) {
+              final fo = _folders;
+              final fi = _files;
+              if (fo.isEmpty && fi.isEmpty) {
+                return Center(child: Text(q.isNotEmpty ? 'لا توجد نتائج' : 'فارغ، اضغط + للإضافة من المعرض'));
+              }
+              return GridView.builder(
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3, mainAxisSpacing: 2, crossAxisSpacing: 2),
+                itemCount: fo.length + fi.length,
+                itemBuilder: (_, i) =>
+                    i < fo.length ? _folderTile(fo[i]) : _fileTile(fi[i - fo.length]),
+              );
+            },
+          ),
+        ),
+      );
 }
 
 // Pick photos/videos from the phone gallery, move them into the vault.
 class Picker extends StatefulWidget {
-  const Picker({super.key});
+  final String? folder;
+  const Picker({super.key, this.folder});
   @override
   State<Picker> createState() => _PickerState();
 }
@@ -373,23 +692,40 @@ class _PickerState extends State<Picker> {
     }
   }
 
-  Future<void> _import() async {
+  Future<void> _start() async {
+    final note = await prompt(context, 'ملاحظة لكل الملفات المحددة (اختياري)',
+        lines: 3, ok: 'نقل للخزنة');
+    if (note == null) return;
+    await _import(note);
+  }
+
+  Future<void> _import(String note) async {
     setState(() {
       busy = true;
       done = 0;
     });
-    final ids = <String>[];
+    final ids = <String>[]; // gallery ids (to delete originals)
+    final newIds = <String>[]; // vault file names
     for (final a in sel) {
       try {
         final f = (await a.originFile) ?? (await a.file);
         if (f != null) {
           final t = a.title ?? '${a.id}.${a.type == AssetType.video ? 'mp4' : 'jpg'}';
-          await f.copy('${vault.path}/${DateTime.now().microsecondsSinceEpoch}_$t');
+          final vid = '${DateTime.now().microsecondsSinceEpoch}_$t';
+          await f.copy('${vault.path}/$vid');
+          if (a.type == AssetType.video) {
+            try {
+              final b = await a.thumbnailDataWithSize(const ThumbnailSize.square(400));
+              if (b != null) await thumbOf(vid).writeAsBytes(b);
+            } catch (_) {}
+          }
           ids.add(a.id);
+          newIds.add(vid);
         }
       } catch (_) {}
       if (mounted) setState(() => done++);
     }
+    S.addMeta(newIds, widget.folder, note);
     if (ids.isNotEmpty) {
       // remove originals from the gallery (Android asks for confirmation)
       S.skipLock = true;
@@ -459,10 +795,12 @@ class _PickerState extends State<Picker> {
       );
     }
     return Scaffold(
-      appBar: AppBar(title: Text('المعرض (${sel.length})'), actions: [
-        if (sel.isNotEmpty && !busy)
-          TextButton(onPressed: _import, child: const Text('نقل للخزنة')),
-      ]),
+      appBar: AppBar(
+        title: Text(widget.folder == null ? 'المعرض (${sel.length})' : 'إلى ${widget.folder} (${sel.length})'),
+        actions: [
+          if (sel.isNotEmpty && !busy) TextButton(onPressed: _start, child: const Text('نقل للخزنة')),
+        ],
+      ),
       body: body,
     );
   }
@@ -594,21 +932,27 @@ class _ViewerState extends State<Viewer> with WidgetsBindingObserver {
   }
 
   Future<void> _rename() async {
-    final t = TextEditingController(text: S.disp(id));
-    final v = await showDialog<String>(
-      context: context,
-      builder: (d) => AlertDialog(
-        title: const Text('تعديل الاسم'),
-        content: TextField(controller: t, autofocus: true),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
-          TextButton(onPressed: () => Navigator.pop(d, t.text.trim()), child: const Text('حفظ')),
-        ],
-      ),
-    );
+    final v = await prompt(context, 'تعديل الاسم', initial: S.disp(id));
     if (v != null && v.isNotEmpty) {
       S.rename(id, v);
       if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _note() async {
+    final v = await prompt(context, 'ملاحظة', initial: S.notes[id] ?? '', lines: 4);
+    if (v != null) {
+      S.setNote(id, v);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _moveTo() async {
+    final r = await pickFolder(context);
+    if (r == null) return;
+    S.move([id], r.isEmpty ? null : r);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم النقل')));
     }
   }
 
@@ -648,6 +992,7 @@ class _ViewerState extends State<Viewer> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final v = c;
+    final note = S.notes[id] ?? '';
     Widget content;
     if (v == null) {
       content = InteractiveViewer(child: Image.file(widget.f));
@@ -696,11 +1041,15 @@ class _ViewerState extends State<Viewer> with WidgetsBindingObserver {
                   IconButton(icon: const Icon(Icons.fullscreen), onPressed: _toggleFull),
                   PopupMenuButton<String>(
                     onSelected: (s) {
+                      if (s == 'n') _note();
+                      if (s == 'm') _moveTo();
                       if (s == 'r') _rename();
                       if (s == 'b') _restore();
                       if (s == 'd') _delete();
                     },
                     itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'n', child: Text('ملاحظة')),
+                      PopupMenuItem(value: 'm', child: Text('نقل إلى مجلد')),
                       PopupMenuItem(value: 'r', child: Text('تعديل الاسم')),
                       PopupMenuItem(value: 'b', child: Text('استرجاع للمعرض')),
                       PopupMenuItem(value: 'd', child: Text('حذف')),
@@ -708,13 +1057,31 @@ class _ViewerState extends State<Viewer> with WidgetsBindingObserver {
                   ),
                 ],
               ),
-        body: Stack(fit: StackFit.expand, children: [
-          Center(child: content),
-          if (full)
-            Positioned(
-              top: 8,
-              left: 8,
-              child: IconButton(icon: const Icon(Icons.fullscreen_exit), onPressed: _toggleFull),
+        body: Column(children: [
+          Expanded(
+            child: Stack(fit: StackFit.expand, children: [
+              Center(child: content),
+              if (full)
+                Positioned(
+                  top: 8,
+                  left: 8,
+                  child: IconButton(
+                      icon: const Icon(Icons.fullscreen_exit), onPressed: _toggleFull),
+                ),
+            ]),
+          ),
+          if (!full && note.isNotEmpty)
+            Container(
+              width: double.infinity,
+              color: Colors.white10,
+              padding: const EdgeInsets.all(12),
+              child: SafeArea(
+                top: false,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 120),
+                  child: SingleChildScrollView(child: Text(note)),
+                ),
+              ),
             ),
         ]),
       ),
@@ -869,16 +1236,50 @@ class _StatsState extends State<StatsPage> {
       ..sort((a, b) => b.$2.compareTo(a.$2));
   }
 
-  String _d(int t) => DateTime.fromMillisecondsSinceEpoch(t).toString().substring(0, 16);
+  // every single record: day + hour
+  void _detail(String title, List<Map<String, dynamic>> es,
+      String Function(Map<String, dynamic>) sub) {
+    final l = [...es]..sort((a, b) => (b['t'] as int).compareTo(a['t'] as int));
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text('$title  (${l.length})', style: const TextStyle(fontSize: 18)),
+          ),
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: l.length,
+              itemBuilder: (_, i) => ListTile(
+                dense: true,
+                title: Text(fmt(l[i]['t'] as int)),
+                subtitle: Text(sub(l[i])),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
 
   Widget _thumb(String id) {
     final f = File('${vault.path}/$id');
     if (!f.existsSync()) return const SizedBox(width: 40, child: Icon(Icons.broken_image));
-    if (isVid(id)) return const SizedBox(width: 40, child: Icon(Icons.videocam));
+    if (isVid(id)) {
+      final t = thumbOf(id);
+      if (t.existsSync()) {
+        return Image.file(t, width: 40, height: 40, fit: BoxFit.cover, cacheWidth: 120);
+      }
+      return const SizedBox(width: 40, child: Icon(Icons.videocam));
+    }
     return Image.file(f, width: 40, height: 40, fit: BoxFit.cover, cacheWidth: 120);
   }
 
   Widget _list(List<(String, int, int)> r, String Function(String) title,
+      void Function(String) onTap,
       [Widget Function(String)? lead]) {
     if (r.isEmpty) return const Center(child: Text('لا توجد بيانات'));
     final top = r.first.$2;
@@ -887,6 +1288,7 @@ class _StatsState extends State<StatsPage> {
       itemBuilder: (_, i) {
         final (k, n, last) = r[i];
         return ListTile(
+          onTap: () => onTap(k),
           leading: Row(mainAxisSize: MainAxisSize.min, children: [
             Text('${i + 1}'),
             if (lead != null) ...[const SizedBox(width: 8), lead(k)],
@@ -896,7 +1298,7 @@ class _StatsState extends State<StatsPage> {
             const SizedBox(height: 4),
             LinearProgressIndicator(value: n / top),
             const SizedBox(height: 4),
-            Text('آخر مرة: ${_d(last)}', style: const TextStyle(fontSize: 12)),
+            Text('آخر مرة: ${fmt(last)}', style: const TextStyle(fontSize: 12)),
           ]),
           trailing: Text('$n', style: const TextStyle(fontSize: 20)),
         );
@@ -908,8 +1310,8 @@ class _StatsState extends State<StatsPage> {
   Widget build(BuildContext context) {
     final e = ev;
     final labelRank = _rank(e, (x) => x['l'] as String);
-    final mediaRank = _rank(
-        e.where((x) => metric.isEmpty || x['l'] == metric), (x) => x['m'] as String);
+    final fe = e.where((x) => metric.isEmpty || x['l'] == metric).toList();
+    final mediaRank = _rank(fe, (x) => x['m'] as String);
     return DefaultTabController(
       length: 2,
       child: Scaffold(
@@ -940,7 +1342,12 @@ class _StatsState extends State<StatsPage> {
           ),
           Expanded(
             child: TabBarView(children: [
-              _list(labelRank, (k) => k),
+              _list(
+                labelRank,
+                (k) => k,
+                (k) => _detail(k, e.where((x) => x['l'] == k).toList(),
+                    (x) => S.disp(x['m'] as String)),
+              ),
               Column(children: [
                 SizedBox(
                   height: 52,
@@ -956,7 +1363,15 @@ class _StatsState extends State<StatsPage> {
                       ),
                   ]),
                 ),
-                Expanded(child: _list(mediaRank, S.disp, _thumb)),
+                Expanded(
+                  child: _list(
+                    mediaRank,
+                    S.disp,
+                    (k) => _detail(S.disp(k), fe.where((x) => x['m'] == k).toList(),
+                        (x) => x['l'] as String),
+                    _thumb,
+                  ),
+                ),
               ]),
             ]),
           ),
