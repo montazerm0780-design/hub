@@ -1,0 +1,77 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate android folder
+        run: |
+          cp lib/main.dart /tmp/main.dart
+          cp pubspec.yaml /tmp/pubspec.yaml
+          flutter create --platforms=android --project-name hub .
+          cp /tmp/main.dart lib/main.dart
+          cp /tmp/pubspec.yaml pubspec.yaml
+
+      - name: Add gallery permissions
+        run: |
+          F=android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/><uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/><uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/><application|' $F
+          grep -q READ_MEDIA_IMAGES $F
+
+      - name: App name and icon
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          R=android/app/src/main/res
+          sed -i 's|android:label="[^"]*"|android:label="مخزن الكتب"|' $M
+          grep -q "مخزن الكتب" $M
+          mkdir -p $R/mipmap-anydpi-v26 $R/drawable $R/values
+          cat > $R/values/ic_colors.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources><color name="ic_launcher_background">#4E342E</color></resources>
+          EOF
+          cat > $R/mipmap-anydpi-v26/ic_launcher.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+          cat > $R/drawable/ic_launcher_foreground.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#D7CCC8" android:pathData="M26,72h56v5h-56z"/>
+              <path android:fillColor="#FFB74D" android:pathData="M31,42h11v30h-11z"/>
+              <path android:fillColor="#FFF3E0" android:pathData="M44,34h11v38h-11z"/>
+              <path android:fillColor="#8D6E63" android:pathData="M47,42h5v2h-5z"/>
+              <path android:fillColor="#8D6E63" android:pathData="M47,47h5v2h-5z"/>
+              <path android:fillColor="#81C784" android:pathData="M57,46h11v26h-11z"/>
+              <path android:fillColor="#E57373" android:pathData="M70,38h10v34h-10z"/>
+          </vector>
+          EOF
+
+      - run: flutter pub get
+      - run: flutter build apk --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-release
+          path: build/app/outputs/flutter-apk/app-release.apk
